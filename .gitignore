@@ -1,0 +1,5 @@
+# Respaldos y exportaciones locales
+*.backup
+*.dump
+*.apk
+*.exe

@@ -1,0 +1,698 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    CTEC: reporte JasperReports de ejemplo para propuestas tecnicas.
+    Compatible con JasperReports 6.7.0/6.21.4 y PostgreSQL 13+.
+    _ID corresponde a public.doc_venta_encabezado.id.
+    _ID_VERSION en cero genera vista previa; con valor usa el snapshot inmutable.
+-->
+<jasperReport xmlns="http://jasperreports.sourceforge.net/jasperreports"
+              xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+              xsi:schemaLocation="http://jasperreports.sourceforge.net/jasperreports http://jasperreports.sourceforge.net/xsd/jasperreport.xsd"
+              name="CTEC_PROPUESTA_TECNICA_EJEMPLO"
+              language="java"
+              pageWidth="595"
+              pageHeight="842"
+              columnWidth="523"
+              leftMargin="36"
+              rightMargin="36"
+              topMargin="30"
+              bottomMargin="30"
+              whenNoDataType="NoDataSection"
+              uuid="42f329bc-d02a-4f22-aad4-0413903ab6d6">
+
+    <property name="net.sf.jasperreports.default.pdf.encoding" value="Identity-H"/>
+    <property name="net.sf.jasperreports.default.pdf.embedded" value="true"/>
+
+    <style name="Base" fontName="SansSerif" fontSize="9" forecolor="#24364B"/>
+    <style name="Muted" style="Base" fontSize="8" forecolor="#66788A"/>
+    <style name="Label" style="Base" fontSize="7" forecolor="#66788A" isBold="true"/>
+    <style name="SectionTitle" style="Base" fontSize="12" forecolor="#173B57" isBold="true"/>
+    <style name="TableHeader" style="Base" fontSize="7" forecolor="#FFFFFF" isBold="true"/>
+
+    <parameter name="_ID" class="java.lang.Long"/>
+    <parameter name="_REVISION" class="java.lang.Integer">
+        <defaultValueExpression><![CDATA[0]]></defaultValueExpression>
+    </parameter>
+    <parameter name="_REVISION_TEXTO" class="java.lang.String">
+        <defaultValueExpression><![CDATA["00"]]></defaultValueExpression>
+    </parameter>
+    <parameter name="_ID_VERSION" class="java.lang.Long">
+        <defaultValueExpression><![CDATA[0L]]></defaultValueExpression>
+    </parameter>
+    <parameter name="_LOGO" class="java.io.InputStream"/>
+    <parameter name="_EMPRESA" class="java.lang.String">
+        <defaultValueExpression><![CDATA["Arcarius ERP"]]></defaultValueExpression>
+    </parameter>
+
+    <queryString language="SQL"><![CDATA[
+with version_solicitada as (
+    select version_emitida.snapshot,
+           version_emitida.hash_documento,
+           version_emitida.fecha_emision
+      from public.doc_venta_propuesta_version version_emitida
+      join public.doc_venta_propuesta propuesta_version
+        on propuesta_version.id = version_emitida.id_doc_venta_propuesta
+     where version_emitida.id = nullif($P{_ID_VERSION}, 0)
+       and propuesta_version.id_doc_venta_encabezado = $P{_ID}
+), origen as (
+    select case
+               when nullif($P{_ID_VERSION}, 0) is null
+               then ventas.ctec_doc_venta_propuesta_snapshot($P{_ID})
+               else version_solicitada.snapshot
+           end as contenido,
+           version_solicitada.hash_documento,
+           version_solicitada.fecha_emision
+      from (select 1) semilla
+      left join version_solicitada on true
+), datos as (
+    select origen.contenido,
+           origen.hash_documento,
+           origen.fecha_emision,
+           origen.contenido -> 'documento' as documento,
+           origen.contenido -> 'cliente' as cliente,
+           origen.contenido -> 'propuesta' as propuesta
+      from origen
+     where origen.contenido is not null
+       and origen.contenido <> '{}'::jsonb
+), resumen as (
+    select datos.*,
+           coalesce((
+               select sum(coalesce(nullif(partida ->> 'importe', '')::numeric, 0))
+                 from jsonb_array_elements(
+                     case when jsonb_typeof(datos.contenido -> 'partidas') = 'array'
+                          then datos.contenido -> 'partidas'
+                          else '[]'::jsonb end
+                 ) as partidas_subtotal(partida)
+           ), 0)::numeric as subtotal,
+           coalesce((
+               select sum(coalesce(nullif(partida ->> 'impuesto', '')::numeric, 0))
+                 from jsonb_array_elements(
+                     case when jsonb_typeof(datos.contenido -> 'partidas') = 'array'
+                          then datos.contenido -> 'partidas'
+                          else '[]'::jsonb end
+                 ) as partidas_impuesto(partida)
+           ), 0)::numeric as impuesto_total,
+           coalesce(nullif(datos.contenido ->> 'total_documento', '')::numeric, 0)::numeric as total,
+           coalesce((
+               select string_agg(
+                   '&#8226; ' || replace(replace(replace(coalesce(condicion ->> 'descripcion', ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;') ||
+                   case
+                       when nullif(condicion ->> 'porcentaje', '') is not null
+                       then ' - ' || round((condicion ->> 'porcentaje')::numeric, 2)::text || '%'
+                       when nullif(condicion ->> 'importe', '') is not null
+                       then ' - $ ' || to_char((condicion ->> 'importe')::numeric, 'FM999G999G990D00')
+                       else ''
+                   end ||
+                   case when coalesce(condicion ->> 'observaciones', '') <> ''
+                        then '<br/><i>' || replace(replace(replace(condicion ->> 'observaciones', '&', '&amp;'), '<', '&lt;'), '>', '&gt;') || '</i>'
+                        else '' end,
+                   '<br/>' order by coalesce(nullif(condicion ->> 'orden', '')::integer, 0)
+               )
+                 from jsonb_array_elements(
+                     case when jsonb_typeof(datos.contenido -> 'condiciones_pago') = 'array'
+                          then datos.contenido -> 'condiciones_pago'
+                          else '[]'::jsonb end
+                 ) as condiciones_propuesta(condicion)
+           ), '<i>No se capturaron condiciones de pago.</i>') as pagos_html,
+           coalesce((
+               select string_agg(
+                   '&#8226; ' || replace(replace(replace(coalesce(archivo ->> 'nombre_archivo', ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;') ||
+                   ' (' || coalesce(archivo ->> 'tipo', 'ANEXO') || ')',
+                   '<br/>' order by coalesce(nullif(archivo ->> 'orden', '')::integer, 0)
+               )
+                 from jsonb_array_elements(
+                     case when jsonb_typeof(datos.contenido -> 'archivos') = 'array'
+                          then datos.contenido -> 'archivos'
+                          else '[]'::jsonb end
+                 ) as archivos_propuesta(archivo)
+                where coalesce(nullif(archivo ->> 'visible_en_pdf', '')::boolean, false)
+                  and not (
+                      coalesce(archivo ->> 'tipo', '') in ('IMAGEN', 'PLANO')
+                      and lower(coalesce(archivo ->> 'mime_type', '')) in ('image/jpeg', 'image/png')
+                  )
+           ), '') as archivos_html
+      from datos
+), base as (
+    select resumen.*,
+           nullif(resumen.propuesta ->> 'id', '')::bigint as id_propuesta,
+           coalesce(nullif(resumen.propuesta ->> 'titulo', ''), 'Propuesta tecnica')::varchar as titulo,
+           coalesce(resumen.propuesta ->> 'asunto', '')::varchar as asunto,
+           replace(coalesce(resumen.propuesta ->> 'tipo', 'TECNICO_COMERCIAL'), '_', ' ')::varchar as tipo_propuesta,
+           nullif(resumen.documento ->> 'fecha', '')::timestamp as fecha_documento,
+           nullif(resumen.propuesta ->> 'fecha_vigencia', '')::date as fecha_vigencia,
+           coalesce(nullif(resumen.documento ->> 'referencia', ''), nullif(resumen.documento ->> 'folio', ''), resumen.documento ->> 'id')::varchar as folio,
+           trim(concat_ws(' ', nullif(resumen.cliente ->> 'nombre', ''), nullif(resumen.cliente ->> 'paterno', ''), nullif(resumen.cliente ->> 'materno', '')))::varchar as cliente_nombre,
+           coalesce(resumen.cliente ->> 'rfc', '')::varchar as cliente_rfc,
+           coalesce(resumen.cliente ->> 'correo', '')::varchar as cliente_correo,
+           coalesce(doc_tipo.descripcion, '')::varchar as documento_tipo,
+           coalesce(doc_estatus.descripcion, '')::varchar as documento_estatus,
+           coalesce(fin_moneda.descripcion, '')::varchar as moneda,
+           coalesce(resumen.propuesta ->> 'observaciones', '')::text as observaciones
+      from resumen
+      left join public.doc_tipo doc_tipo
+        on doc_tipo.id = nullif(resumen.documento ->> 'id_doc_tipo', '')::bigint
+      left join public.doc_estatus doc_estatus
+        on doc_estatus.id = nullif(resumen.documento ->> 'id_doc_estatus', '')::bigint
+      left join public.fin_moneda fin_moneda
+        on fin_moneda.id = nullif(resumen.documento ->> 'id_fin_moneda', '')::bigint
+)
+select base.id_propuesta,
+       base.titulo,
+       base.asunto,
+       base.tipo_propuesta,
+       base.fecha_documento,
+       base.fecha_vigencia,
+       base.folio,
+       base.cliente_nombre,
+       base.cliente_rfc,
+       base.cliente_correo,
+       base.documento_tipo,
+       base.documento_estatus,
+       base.moneda,
+       base.observaciones,
+       base.pagos_html::text,
+       base.archivos_html::text,
+       base.subtotal,
+       base.impuesto_total,
+       base.total,
+       base.hash_documento::varchar,
+       base.fecha_emision,
+       fila.tipo_fila::varchar,
+       fila.codigo::varchar,
+       fila.partida_titulo::varchar,
+       fila.cantidad,
+       fila.precio,
+       fila.importe,
+       fila.detalle_tecnico_html::text,
+       fila.orden_partida,
+       fila.contenido_titulo::varchar,
+       fila.contenido_html::text,
+       fila.imagen,
+       fila.pie_imagen::varchar
+  from base
+  join lateral (
+      select 'PARTIDA'::text as tipo_fila,
+             coalesce(nullif(partida ->> 'codigo', ''), '')::text as codigo,
+             coalesce(nullif(partida #>> '{configuracion,titulo}', ''), partida ->> 'descripcion', '')::text as partida_titulo,
+             coalesce(nullif(partida ->> 'cantidad', '')::numeric, 0)::numeric as cantidad,
+             coalesce(nullif(partida ->> 'precio', '')::numeric, 0)::numeric as precio,
+             coalesce(nullif(partida ->> 'importe', '')::numeric, 0)::numeric as importe,
+             (
+                 coalesce(
+                     nullif(partida #>> '{configuracion,descripcion_tecnica,html}', ''),
+                     nullif(partida #>> '{configuracion,descripcion_tecnica,texto}', ''),
+                     ''
+                 ) ||
+                 case when case
+                                  when jsonb_typeof(partida #> '{configuracion,especificaciones}') = 'array'
+                                  then jsonb_array_length(partida #> '{configuracion,especificaciones}')
+                                  else 0
+                              end > 0
+                      then case when coalesce(partida #>> '{configuracion,descripcion_tecnica,html}', partida #>> '{configuracion,descripcion_tecnica,texto}', '') <> ''
+                                then '<br/>' else '' end ||
+                           '<b>Especificaciones:</b><br/>' ||
+                           coalesce((select string_agg(
+                               replace(replace(replace(coalesce(especificacion ->> 'campo', ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;') || ': ' ||
+                               replace(replace(replace(coalesce(especificacion ->> 'valor', ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;') ||
+                               case when coalesce(especificacion ->> 'unidad', '') <> '' then ' ' || (especificacion ->> 'unidad') else '' end,
+                               '<br/>' order by coalesce(nullif(especificacion ->> 'orden', '')::integer, 0)
+                           ) from jsonb_array_elements(
+                               case when jsonb_typeof(partida #> '{configuracion,especificaciones}') = 'array'
+                                    then partida #> '{configuracion,especificaciones}'
+                                    else '[]'::jsonb end
+                           ) as especificaciones_partida(especificacion)), '')
+                      else '' end
+             )::text as detalle_tecnico_html,
+             coalesce(nullif(partida #>> '{configuracion,orden}', '')::integer, 0)::integer as orden_partida,
+             null::text as contenido_titulo,
+             null::text as contenido_html,
+             null::bytea as imagen,
+             null::text as pie_imagen,
+             (1000000 + coalesce(nullif(partida #>> '{configuracion,orden}', '')::integer, 0) * 1000)::integer as orden_fila,
+             0::bigint as desempate
+        from jsonb_array_elements(
+            case when jsonb_typeof(base.contenido -> 'partidas') = 'array'
+                 then base.contenido -> 'partidas'
+                 else '[]'::jsonb end
+        ) as partidas_propuesta(partida)
+       where coalesce(nullif(partida #>> '{configuracion,incluir_en_propuesta}', '')::boolean, false)
+
+      union all
+
+      select 'IMAGEN'::text,
+             ''::text,
+             ''::text,
+             null::numeric,
+             null::numeric,
+             null::numeric,
+             null::text,
+             null::integer,
+             null::text,
+             null::text,
+             archivo_bd.archivo,
+             coalesce(nullif(archivo_meta ->> 'pie_imagen', ''), archivo_meta ->> 'nombre_archivo')::text,
+             (1000000 +
+                coalesce(nullif(partida #>> '{configuracion,orden}', '')::integer, 0) * 1000 +
+                100 + coalesce(nullif(archivo_meta ->> 'orden', '')::integer, 0))::integer,
+             nullif(archivo_meta ->> 'id', '')::bigint
+        from jsonb_array_elements(
+            case when jsonb_typeof(base.contenido -> 'partidas') = 'array'
+                 then base.contenido -> 'partidas'
+                 else '[]'::jsonb end
+        ) as partidas_imagen(partida)
+        join jsonb_array_elements(
+            case when jsonb_typeof(base.contenido -> 'archivos') = 'array'
+                 then base.contenido -> 'archivos'
+                 else '[]'::jsonb end
+        ) as archivos_partida(archivo_meta)
+          on nullif(archivo_meta ->> 'id_doc_venta_detalle', '')::bigint =
+             nullif(partida ->> 'id_doc_venta_detalle', '')::bigint
+        join public.doc_venta_propuesta_archivo archivo_bd
+          on archivo_bd.id = nullif(archivo_meta ->> 'id', '')::bigint
+         and archivo_bd.id_doc_venta_propuesta = base.id_propuesta
+         and archivo_bd.hash_archivo is not distinct from nullif(archivo_meta ->> 'hash_archivo', '')
+       where coalesce(nullif(partida #>> '{configuracion,incluir_en_propuesta}', '')::boolean, false)
+         and coalesce(nullif(archivo_meta ->> 'visible_en_pdf', '')::boolean, false)
+         and coalesce(archivo_meta ->> 'tipo', '') in ('IMAGEN', 'PLANO')
+         and lower(coalesce(archivo_meta ->> 'mime_type', '')) in ('image/jpeg', 'image/png')
+
+      union all
+
+      select 'SECCION'::text,
+             ''::text,
+             ''::text,
+             null::numeric,
+             null::numeric,
+             null::numeric,
+             null::text,
+             null::integer,
+             coalesce(nullif(seccion ->> 'titulo', ''), 'Seccion')::text,
+             coalesce(
+                 nullif(seccion #>> '{contenido,html}', ''),
+                 nullif(seccion #>> '{contenido,texto}', ''),
+                 '<i>Seccion sin contenido.</i>'
+             )::text,
+             null::bytea,
+             null::text,
+             (100000000 + coalesce(nullif(seccion ->> 'orden', '')::integer, 0) * 1000)::integer,
+             nullif(seccion ->> 'id', '')::bigint
+        from jsonb_array_elements(
+            case when jsonb_typeof(base.contenido -> 'secciones') = 'array'
+                 then base.contenido -> 'secciones'
+                 else '[]'::jsonb end
+        ) as secciones_propuesta(seccion)
+       where coalesce(nullif(seccion ->> 'visible', '')::boolean, false)
+
+      union all
+
+      select 'IMAGEN'::text,
+             ''::text,
+             ''::text,
+             null::numeric,
+             null::numeric,
+             null::numeric,
+             null::text,
+             null::integer,
+             null::text,
+             null::text,
+             archivo_bd.archivo,
+             coalesce(nullif(archivo_meta ->> 'pie_imagen', ''), archivo_meta ->> 'nombre_archivo')::text,
+             (100000000 +
+                coalesce(nullif(seccion ->> 'orden', '')::integer, 0) * 1000 +
+                100 + coalesce(nullif(archivo_meta ->> 'orden', '')::integer, 0))::integer,
+             nullif(archivo_meta ->> 'id', '')::bigint
+        from jsonb_array_elements(
+            case when jsonb_typeof(base.contenido -> 'secciones') = 'array'
+                 then base.contenido -> 'secciones'
+                 else '[]'::jsonb end
+        ) as secciones_imagen(seccion)
+        join jsonb_array_elements(
+            case when jsonb_typeof(base.contenido -> 'archivos') = 'array'
+                 then base.contenido -> 'archivos'
+                 else '[]'::jsonb end
+        ) as archivos_seccion(archivo_meta)
+          on nullif(archivo_meta ->> 'id_doc_venta_propuesta_seccion', '')::bigint =
+             nullif(seccion ->> 'id', '')::bigint
+        join public.doc_venta_propuesta_archivo archivo_bd
+          on archivo_bd.id = nullif(archivo_meta ->> 'id', '')::bigint
+         and archivo_bd.id_doc_venta_propuesta = base.id_propuesta
+         and archivo_bd.hash_archivo is not distinct from nullif(archivo_meta ->> 'hash_archivo', '')
+       where coalesce(nullif(seccion ->> 'visible', '')::boolean, false)
+         and coalesce(nullif(archivo_meta ->> 'visible_en_pdf', '')::boolean, false)
+         and coalesce(archivo_meta ->> 'tipo', '') in ('IMAGEN', 'PLANO')
+         and lower(coalesce(archivo_meta ->> 'mime_type', '')) in ('image/jpeg', 'image/png')
+
+      union all
+
+      select 'IMAGEN'::text,
+             ''::text,
+             ''::text,
+             null::numeric,
+             null::numeric,
+             null::numeric,
+             null::text,
+             null::integer,
+             null::text,
+             null::text,
+             archivo_bd.archivo,
+             coalesce(nullif(archivo_meta ->> 'pie_imagen', ''), archivo_meta ->> 'nombre_archivo')::text,
+             (200000000 + coalesce(nullif(archivo_meta ->> 'orden', '')::integer, 0))::integer,
+             nullif(archivo_meta ->> 'id', '')::bigint
+        from jsonb_array_elements(
+            case when jsonb_typeof(base.contenido -> 'archivos') = 'array'
+                 then base.contenido -> 'archivos'
+                 else '[]'::jsonb end
+        ) as archivos_generales(archivo_meta)
+        join public.doc_venta_propuesta_archivo archivo_bd
+          on archivo_bd.id = nullif(archivo_meta ->> 'id', '')::bigint
+         and archivo_bd.id_doc_venta_propuesta = base.id_propuesta
+         and archivo_bd.hash_archivo is not distinct from nullif(archivo_meta ->> 'hash_archivo', '')
+       where nullif(archivo_meta ->> 'id_doc_venta_detalle', '') is null
+         and nullif(archivo_meta ->> 'id_doc_venta_propuesta_seccion', '') is null
+         and coalesce(nullif(archivo_meta ->> 'visible_en_pdf', '')::boolean, false)
+         and coalesce(archivo_meta ->> 'tipo', '') in ('IMAGEN', 'PLANO')
+         and lower(coalesce(archivo_meta ->> 'mime_type', '')) in ('image/jpeg', 'image/png')
+
+      union all
+
+      select 'RESUMEN'::text,
+             ''::text,
+             ''::text,
+             null::numeric,
+             null::numeric,
+             null::numeric,
+             null::text,
+             null::integer,
+             null::text,
+             null::text,
+             null::bytea,
+             null::text,
+             2147483647::integer,
+             0::bigint
+  ) fila on true
+ order by fila.orden_fila, fila.desempate
+    ]]></queryString>
+
+    <field name="id_propuesta" class="java.lang.Long"/>
+    <field name="titulo" class="java.lang.String"/>
+    <field name="asunto" class="java.lang.String"/>
+    <field name="tipo_propuesta" class="java.lang.String"/>
+    <field name="fecha_documento" class="java.sql.Timestamp"/>
+    <field name="fecha_vigencia" class="java.sql.Date"/>
+    <field name="folio" class="java.lang.String"/>
+    <field name="cliente_nombre" class="java.lang.String"/>
+    <field name="cliente_rfc" class="java.lang.String"/>
+    <field name="cliente_correo" class="java.lang.String"/>
+    <field name="documento_tipo" class="java.lang.String"/>
+    <field name="documento_estatus" class="java.lang.String"/>
+    <field name="moneda" class="java.lang.String"/>
+    <field name="observaciones" class="java.lang.String"/>
+    <field name="pagos_html" class="java.lang.String"/>
+    <field name="archivos_html" class="java.lang.String"/>
+    <field name="subtotal" class="java.math.BigDecimal"/>
+    <field name="impuesto_total" class="java.math.BigDecimal"/>
+    <field name="total" class="java.math.BigDecimal"/>
+    <field name="hash_documento" class="java.lang.String"/>
+    <field name="fecha_emision" class="java.sql.Timestamp"/>
+    <field name="codigo" class="java.lang.String"/>
+    <field name="partida_titulo" class="java.lang.String"/>
+    <field name="cantidad" class="java.math.BigDecimal"/>
+    <field name="precio" class="java.math.BigDecimal"/>
+    <field name="importe" class="java.math.BigDecimal"/>
+    <field name="detalle_tecnico_html" class="java.lang.String"/>
+    <field name="orden_partida" class="java.lang.Integer"/>
+    <field name="tipo_fila" class="java.lang.String"/>
+    <field name="contenido_titulo" class="java.lang.String"/>
+    <field name="contenido_html" class="java.lang.String"/>
+    <field name="imagen" class="java.lang.Object"/>
+    <field name="pie_imagen" class="java.lang.String"/>
+
+    <title>
+        <band height="174" splitType="Stretch">
+            <rectangle radius="8">
+                <reportElement x="0" y="0" width="523" height="70" mode="Opaque" backcolor="#173B57" uuid="efcaec1b-94bd-443f-9cdf-56e59080155a"/>
+                <graphicElement>
+                    <pen lineWidth="0.0"/>
+                </graphicElement>
+            </rectangle>
+            <image scaleImage="RetainShape" onErrorType="Blank">
+                <reportElement x="14" y="12" width="105" height="46" uuid="773d697f-a2f2-458c-9798-9687437e9cd2"/>
+                <imageExpression><![CDATA[$P{_LOGO}]]></imageExpression>
+            </image>
+            <textField isBlankWhenNull="true">
+                <reportElement x="130" y="12" width="245" height="18" forecolor="#FFFFFF" uuid="aab87626-e4ae-46ab-b0d4-6f9fd3d609e7"/>
+                <textElement>
+                    <font fontName="SansSerif" size="10" isBold="true"/>
+                </textElement>
+                <textFieldExpression><![CDATA[$P{_EMPRESA}]]></textFieldExpression>
+            </textField>
+            <staticText>
+                <reportElement x="130" y="32" width="245" height="25" forecolor="#FFFFFF" uuid="85350990-dd62-4552-bcb1-30e0e9beb4da"/>
+                <textElement>
+                    <font fontName="SansSerif" size="18" isBold="true"/>
+                </textElement>
+                <text><![CDATA[PROPUESTA TÉCNICA]]></text>
+            </staticText>
+            <rectangle radius="10">
+                <reportElement x="393" y="18" width="116" height="34" mode="Opaque" backcolor="#2F6FED" uuid="09ddb22d-f20d-443e-9170-5537d2ca3e71"/>
+                <graphicElement><pen lineWidth="0.0"/></graphicElement>
+            </rectangle>
+            <textField>
+                <reportElement x="399" y="24" width="104" height="11" forecolor="#FFFFFF" uuid="a694b82e-4bd9-45ca-b08e-61e9bd78ee33"/>
+                <textElement textAlignment="Center">
+                    <font fontName="SansSerif" size="7" isBold="true"/>
+                </textElement>
+                <textFieldExpression><![CDATA[$P{_ID_VERSION} != null && $P{_ID_VERSION}.longValue() > 0 ? "REVISIÓN EMITIDA" : "VISTA PREVIA"]]></textFieldExpression>
+            </textField>
+            <textField>
+                <reportElement x="399" y="36" width="104" height="11" forecolor="#FFFFFF" uuid="006fd21c-dd10-4d87-bebc-1ffb56dbfc4a"/>
+                <textElement textAlignment="Center">
+                    <font fontName="SansSerif" size="8" isBold="true"/>
+                </textElement>
+                <textFieldExpression><![CDATA["REV. " + $P{_REVISION_TEXTO}]]></textFieldExpression>
+            </textField>
+
+            <textField isBlankWhenNull="true" isStretchWithOverflow="true">
+                <reportElement x="0" y="82" width="523" height="24" forecolor="#173B57" uuid="43f205ea-c36d-4ba1-9ea9-131f6156d04d"/>
+                <textElement><font fontName="SansSerif" size="16" isBold="true"/></textElement>
+                <textFieldExpression><![CDATA[$F{titulo}]]></textFieldExpression>
+            </textField>
+            <textField isBlankWhenNull="true">
+                <reportElement style="Muted" x="0" y="108" width="523" height="14" uuid="55849155-8c86-4cd4-b990-0df9400a2f60"/>
+                <textFieldExpression><![CDATA[$F{asunto}]]></textFieldExpression>
+            </textField>
+
+            <staticText><reportElement style="Label" x="0" y="132" width="50" height="10" uuid="6ef30387-2bbf-4e9c-83ee-33df67331622"/><text><![CDATA[FOLIO]]></text></staticText>
+            <textField isBlankWhenNull="true"><reportElement style="Base" x="0" y="143" width="92" height="15" uuid="1b6297ea-bced-46d1-843e-c071220375a2"/><textElement><font isBold="true"/></textElement><textFieldExpression><![CDATA[$F{folio}]]></textFieldExpression></textField>
+            <staticText><reportElement style="Label" x="102" y="132" width="60" height="10" uuid="47441022-4774-4ac7-a63a-17ee5c0e6f86"/><text><![CDATA[FECHA]]></text></staticText>
+            <textField pattern="dd/MM/yyyy" isBlankWhenNull="true"><reportElement style="Base" x="102" y="143" width="72" height="15" uuid="94c70ac2-7b72-4d75-9b41-1ec2ec9d07e4"/><textFieldExpression><![CDATA[$F{fecha_documento}]]></textFieldExpression></textField>
+            <staticText><reportElement style="Label" x="184" y="132" width="60" height="10" uuid="d798eb71-c809-4fe3-896a-50ea874ce1fb"/><text><![CDATA[VIGENCIA]]></text></staticText>
+            <textField pattern="dd/MM/yyyy" isBlankWhenNull="true"><reportElement style="Base" x="184" y="143" width="72" height="15" uuid="6e6778ad-d76b-4a32-a2bb-408a99f56544"/><textFieldExpression><![CDATA[$F{fecha_vigencia}]]></textFieldExpression></textField>
+            <staticText><reportElement style="Label" x="266" y="132" width="60" height="10" uuid="c58fc0bc-136e-4f60-b169-795e1b518c13"/><text><![CDATA[CLIENTE]]></text></staticText>
+            <textField isBlankWhenNull="true"><reportElement style="Base" x="266" y="143" width="257" height="15" uuid="b48f6d7e-b856-4652-b2d7-bf14a16f8cf2"/><textElement><font isBold="true"/></textElement><textFieldExpression><![CDATA[$F{cliente_nombre}]]></textFieldExpression></textField>
+            <line><reportElement x="0" y="168" width="523" height="1" forecolor="#D9E2EC" uuid="db96e126-0f28-4ed5-a8b9-b35b932bc16f"/></line>
+        </band>
+    </title>
+
+    <pageHeader>
+        <band height="20">
+            <textField isBlankWhenNull="true">
+                <reportElement style="Muted" x="0" y="2" width="350" height="12" uuid="5880a1f6-ea03-42fe-a3a9-4b3cd0eb89ca"/>
+                <textFieldExpression><![CDATA[$F{documento_tipo} + ($F{cliente_rfc}.isEmpty() ? "" : "  |  RFC: " + $F{cliente_rfc})]]></textFieldExpression>
+            </textField>
+            <textField isBlankWhenNull="true">
+                <reportElement style="Muted" x="350" y="2" width="173" height="12" uuid="527e0d8f-af1b-49d6-af06-0902be782df3"/>
+                <textElement textAlignment="Right"/>
+                <textFieldExpression><![CDATA[$F{documento_estatus}]]></textFieldExpression>
+            </textField>
+        </band>
+    </pageHeader>
+
+    <columnHeader>
+        <band height="25">
+            <printWhenExpression><![CDATA["PARTIDA".equals($F{tipo_fila})]]></printWhenExpression>
+            <rectangle radius="4">
+                <reportElement x="0" y="0" width="523" height="22" mode="Opaque" backcolor="#173B57" uuid="0f5d6a54-b865-42e8-824a-77b7907aa771"/>
+                <graphicElement><pen lineWidth="0.0"/></graphicElement>
+            </rectangle>
+            <staticText><reportElement style="TableHeader" x="8" y="6" width="55" height="10" uuid="3fa17214-411b-4c94-81ef-e0799fbd7e76"/><text><![CDATA[CÓDIGO]]></text></staticText>
+            <staticText><reportElement style="TableHeader" x="67" y="6" width="255" height="10" uuid="2d1ce5b8-3067-4694-9186-a424336bff7b"/><text><![CDATA[PARTIDA / DESCRIPCIÓN TÉCNICA]]></text></staticText>
+            <staticText><reportElement style="TableHeader" x="327" y="6" width="54" height="10" uuid="60e5c0ea-c957-4654-969b-513e824c5aaf"/><textElement textAlignment="Right"/><text><![CDATA[CANTIDAD]]></text></staticText>
+            <staticText><reportElement style="TableHeader" x="387" y="6" width="59" height="10" uuid="f11d8e92-7c0e-417f-99a4-4d9dbc271513"/><textElement textAlignment="Right"/><text><![CDATA[PRECIO]]></text></staticText>
+            <staticText><reportElement style="TableHeader" x="452" y="6" width="63" height="10" uuid="47bbb06c-8f65-470f-9f29-5be99ed44d53"/><textElement textAlignment="Right"/><text><![CDATA[IMPORTE]]></text></staticText>
+        </band>
+    </columnHeader>
+
+    <detail>
+        <band height="70" splitType="Stretch">
+            <printWhenExpression><![CDATA["PARTIDA".equals($F{tipo_fila})]]></printWhenExpression>
+            <textField isBlankWhenNull="true">
+                <reportElement style="Base" x="8" y="5" width="55" height="14" uuid="32a4d95a-a42a-4ff1-947a-7835710bf3a9">
+                    <printWhenExpression><![CDATA[$F{orden_partida} != null && $F{orden_partida} > 0]]></printWhenExpression>
+                </reportElement>
+                <textElement><font size="8" isBold="true"/></textElement>
+                <textFieldExpression><![CDATA[$F{codigo}]]></textFieldExpression>
+            </textField>
+            <textField isBlankWhenNull="true" isStretchWithOverflow="true">
+                <reportElement style="Base" x="67" y="5" width="255" height="18" uuid="83d90a36-674e-4152-bef5-9dc39dcfd8e8">
+                    <printWhenExpression><![CDATA[$F{orden_partida} != null && $F{orden_partida} > 0]]></printWhenExpression>
+                </reportElement>
+                <textElement><font size="9" isBold="true"/></textElement>
+                <textFieldExpression><![CDATA[$F{partida_titulo}]]></textFieldExpression>
+            </textField>
+            <textField pattern="#,##0.####" isBlankWhenNull="true">
+                <reportElement style="Base" x="327" y="5" width="54" height="14" uuid="8ea05bc2-f6b6-4aba-8cba-3b5ad0b76bf2">
+                    <printWhenExpression><![CDATA[$F{orden_partida} != null && $F{orden_partida} > 0]]></printWhenExpression>
+                </reportElement>
+                <textElement textAlignment="Right"/><textFieldExpression><![CDATA[$F{cantidad}]]></textFieldExpression>
+            </textField>
+            <textField pattern="$ #,##0.00" isBlankWhenNull="true">
+                <reportElement style="Base" x="387" y="5" width="59" height="14" uuid="1c5e5955-ce02-4287-a828-1f85c51edb82">
+                    <printWhenExpression><![CDATA[$F{orden_partida} != null && $F{orden_partida} > 0]]></printWhenExpression>
+                </reportElement>
+                <textElement textAlignment="Right"/><textFieldExpression><![CDATA[$F{precio}]]></textFieldExpression>
+            </textField>
+            <textField pattern="$ #,##0.00" isBlankWhenNull="true">
+                <reportElement style="Base" x="452" y="5" width="63" height="14" uuid="7346f1c6-a602-4e06-bd20-54d73c036bec">
+                    <printWhenExpression><![CDATA[$F{orden_partida} != null && $F{orden_partida} > 0]]></printWhenExpression>
+                </reportElement>
+                <textElement textAlignment="Right"><font isBold="true"/></textElement><textFieldExpression><![CDATA[$F{importe}]]></textFieldExpression>
+            </textField>
+            <textField isBlankWhenNull="true" isStretchWithOverflow="true">
+                <reportElement style="Muted" x="67" y="26" width="448" height="32" positionType="Float" uuid="01d36563-cbb7-4d0a-a915-5943d8adf3c3">
+                    <printWhenExpression><![CDATA[$F{orden_partida} != null && $F{orden_partida} > 0 && !$F{detalle_tecnico_html}.isEmpty()]]></printWhenExpression>
+                </reportElement>
+                <textElement markup="html"><paragraph lineSpacing="Single"/></textElement>
+                <textFieldExpression><![CDATA[$F{detalle_tecnico_html}]]></textFieldExpression>
+            </textField>
+            <line>
+                <reportElement x="0" y="67" width="523" height="1" positionType="Float" forecolor="#D9E2EC" uuid="22123d4a-b1f4-46d7-bacb-36792036e508">
+                    <printWhenExpression><![CDATA[$F{orden_partida} != null && $F{orden_partida} > 0]]></printWhenExpression>
+                </reportElement>
+            </line>
+        </band>
+        <band height="78" splitType="Stretch">
+            <printWhenExpression><![CDATA["SECCION".equals($F{tipo_fila})]]></printWhenExpression>
+            <textField isBlankWhenNull="true" isStretchWithOverflow="true">
+                <reportElement style="SectionTitle" x="0" y="8" width="523" height="20" uuid="cb018128-2665-40f6-9dac-6f7b5bb21103"/>
+                <textFieldExpression><![CDATA[$F{contenido_titulo}]]></textFieldExpression>
+            </textField>
+            <textField isBlankWhenNull="true" isStretchWithOverflow="true">
+                <reportElement style="Base" x="0" y="34" width="523" height="36" positionType="Float" uuid="932051fd-0169-4786-b896-e6fe77c628cb"/>
+                <textElement markup="html"><paragraph lineSpacing="Single"/></textElement>
+                <textFieldExpression><![CDATA[$F{contenido_html}]]></textFieldExpression>
+            </textField>
+        </band>
+        <band height="326" splitType="Prevent">
+            <printWhenExpression><![CDATA["IMAGEN".equals($F{tipo_fila}) && $F{imagen} != null]]></printWhenExpression>
+            <image scaleImage="RetainShape" hAlign="Center" vAlign="Middle" onErrorType="Blank">
+                <reportElement x="0" y="8" width="523" height="282" uuid="30709e64-7f24-43ea-a67b-d6b87b9cb294"/>
+                <box><pen lineWidth="0.5" lineColor="#D9E2EC"/></box>
+                <imageExpression><![CDATA[$F{imagen}]]></imageExpression>
+            </image>
+            <textField isBlankWhenNull="true" isStretchWithOverflow="true">
+                <reportElement style="Muted" x="18" y="296" width="487" height="20" uuid="60a48ec3-99ba-4d78-9cac-fd90cac10092"/>
+                <textElement textAlignment="Center"><font size="8" isItalic="true"/></textElement>
+                <textFieldExpression><![CDATA[$F{pie_imagen}]]></textFieldExpression>
+            </textField>
+        </band>
+    </detail>
+
+    <pageFooter>
+        <band height="28">
+            <line><reportElement x="0" y="2" width="523" height="1" forecolor="#D9E2EC" uuid="39b312bb-95bf-4ef5-991d-d665b8bddc46"/></line>
+            <textField isBlankWhenNull="true">
+                <reportElement style="Muted" x="0" y="9" width="375" height="12" uuid="4f3e6adc-fdf9-4b70-9292-40ef55d396db"/>
+                <textFieldExpression><![CDATA[$F{hash_documento} == null || $F{hash_documento}.isEmpty() ? "CTEC | Vista previa" : "CTEC | Integridad SHA-256: " + $F{hash_documento}.substring(0, Math.min(16, $F{hash_documento}.length())) + "…"]]></textFieldExpression>
+            </textField>
+            <textField>
+                <reportElement style="Muted" x="375" y="9" width="148" height="12" uuid="55a750ca-e189-4e89-a231-a3049570e40c"/>
+                <textElement textAlignment="Right"/>
+                <textFieldExpression><![CDATA["Página " + $V{PAGE_NUMBER}]]></textFieldExpression>
+            </textField>
+        </band>
+    </pageFooter>
+
+    <summary>
+        <band height="440" splitType="Stretch">
+            <staticText><reportElement style="SectionTitle" x="0" y="8" width="250" height="18" uuid="8581625f-23d2-4704-bf9a-a087c715922e"/><text><![CDATA[Resumen comercial]]></text></staticText>
+            <rectangle radius="6">
+                <reportElement x="0" y="31" width="523" height="84" mode="Opaque" backcolor="#F4F7FB" uuid="2c59ca69-5ceb-4c44-9847-cf32a1d9bb04"/>
+                <graphicElement><pen lineWidth="0.5" lineColor="#D9E2EC"/></graphicElement>
+            </rectangle>
+            <staticText><reportElement style="Label" x="16" y="43" width="105" height="10" uuid="fc0b0a09-aa7f-4d44-a12b-b2f203c62926"/><text><![CDATA[TIPO DE PROPUESTA]]></text></staticText>
+            <textField isBlankWhenNull="true"><reportElement style="Base" x="16" y="56" width="220" height="15" uuid="03ec709c-fbcf-4e83-9fef-dc0baa0e0ccd"/><textElement><font isBold="true"/></textElement><textFieldExpression><![CDATA[$F{tipo_propuesta}]]></textFieldExpression></textField>
+            <staticText><reportElement style="Label" x="16" y="78" width="105" height="10" uuid="916547fd-e1cc-4ba9-a89b-1c88c1f84c1d"/><text><![CDATA[MONEDA]]></text></staticText>
+            <textField isBlankWhenNull="true"><reportElement style="Base" x="16" y="91" width="220" height="15" uuid="1febc14f-39ba-4448-bc9a-ed4d3fb64b1d"/><textFieldExpression><![CDATA[$F{moneda}]]></textFieldExpression></textField>
+            <staticText><reportElement style="Label" x="300" y="43" width="90" height="10" uuid="38faf8c8-669d-43da-8345-0c6d69052316"/><text><![CDATA[SUBTOTAL]]></text></staticText>
+            <textField pattern="$ #,##0.00"><reportElement style="Base" x="405" y="41" width="102" height="15" uuid="f1ba91ca-03ab-44ba-aa7b-d21b753c3f84"/><textElement textAlignment="Right"/><textFieldExpression><![CDATA[$F{subtotal}]]></textFieldExpression></textField>
+            <staticText><reportElement style="Label" x="300" y="66" width="90" height="10" uuid="42677eec-c810-42e1-9f1a-34157d0ecff0"/><text><![CDATA[IMPUESTOS]]></text></staticText>
+            <textField pattern="$ #,##0.00"><reportElement style="Base" x="405" y="64" width="102" height="15" uuid="6e4698e7-e6f1-46c7-9742-b42ba65e718a"/><textElement textAlignment="Right"/><textFieldExpression><![CDATA[$F{impuesto_total}]]></textFieldExpression></textField>
+            <staticText><reportElement x="300" y="89" width="90" height="13" forecolor="#173B57" uuid="92091244-049f-42c1-83dd-e7e1115833d7"/><textElement><font fontName="SansSerif" size="10" isBold="true"/></textElement><text><![CDATA[TOTAL]]></text></staticText>
+            <textField pattern="$ #,##0.00"><reportElement x="395" y="86" width="112" height="18" forecolor="#2F6FED" uuid="e81dbe0c-1c94-4cdc-8150-194848368ce6"/><textElement textAlignment="Right"><font fontName="SansSerif" size="12" isBold="true"/></textElement><textFieldExpression><![CDATA[$F{total}]]></textFieldExpression></textField>
+
+            <staticText><reportElement style="SectionTitle" x="0" y="132" width="523" height="18" positionType="Float" uuid="1a4d5b57-c240-4755-93d9-742afecdb142"/><text><![CDATA[Condiciones de pago]]></text></staticText>
+            <textField isBlankWhenNull="true" isStretchWithOverflow="true">
+                <reportElement style="Base" x="0" y="156" width="523" height="45" positionType="Float" uuid="082841a9-baaa-4d11-bdfb-d0c22b453b75"/>
+                <textElement markup="html"/>
+                <textFieldExpression><![CDATA[$F{pagos_html}]]></textFieldExpression>
+            </textField>
+
+            <staticText>
+                <reportElement style="SectionTitle" x="0" y="217" width="523" height="18" positionType="Float" uuid="b1204989-9ae0-41a1-81fd-f11da52d2ecb">
+                    <printWhenExpression><![CDATA[$F{archivos_html} != null && !$F{archivos_html}.isEmpty()]]></printWhenExpression>
+                </reportElement>
+                <text><![CDATA[Anexos]]></text>
+            </staticText>
+            <textField isBlankWhenNull="true" isStretchWithOverflow="true">
+                <reportElement style="Base" x="0" y="241" width="523" height="35" positionType="Float" uuid="09376b2e-bae5-4ab7-b1e6-7cb90b424944">
+                    <printWhenExpression><![CDATA[$F{archivos_html} != null && !$F{archivos_html}.isEmpty()]]></printWhenExpression>
+                </reportElement>
+                <textElement markup="html"/>
+                <textFieldExpression><![CDATA[$F{archivos_html}]]></textFieldExpression>
+            </textField>
+
+            <staticText>
+                <reportElement style="SectionTitle" x="0" y="292" width="523" height="18" positionType="Float" uuid="ce676a34-20f6-42a6-b78f-a20205ff1f3e">
+                    <printWhenExpression><![CDATA[$F{observaciones} != null && !$F{observaciones}.isEmpty()]]></printWhenExpression>
+                </reportElement>
+                <text><![CDATA[Observaciones]]></text>
+            </staticText>
+            <textField isBlankWhenNull="true" isStretchWithOverflow="true">
+                <reportElement style="Base" x="0" y="316" width="523" height="40" positionType="Float" uuid="45088476-8e68-4efb-a900-3025c0a240c8">
+                    <printWhenExpression><![CDATA[$F{observaciones} != null && !$F{observaciones}.isEmpty()]]></printWhenExpression>
+                </reportElement>
+                <textFieldExpression><![CDATA[$F{observaciones}]]></textFieldExpression>
+            </textField>
+
+            <rectangle radius="6">
+                <reportElement x="0" y="376" width="523" height="42" positionType="Float" mode="Opaque" backcolor="#EEF4FF" uuid="80e51b8a-3dbe-4080-bec2-c68589e46c7a"/>
+                <graphicElement><pen lineWidth="0.5" lineColor="#B8CDFB"/></graphicElement>
+            </rectangle>
+            <textField isBlankWhenNull="true">
+                <reportElement style="Muted" x="12" y="386" width="499" height="24" positionType="Float" uuid="81334bbb-aab0-4de7-9fb0-6167c4fe4bed"/>
+                <textElement textAlignment="Center" verticalAlignment="Middle"/>
+                <textFieldExpression><![CDATA[$P{_ID_VERSION} != null && $P{_ID_VERSION}.longValue() > 0 ? "Esta revisión fue emitida formalmente y su PDF original se conserva sin modificaciones." : "Documento de prueba. Los datos pueden cambiar hasta emitir una revisión formal."]]></textFieldExpression>
+            </textField>
+        </band>
+    </summary>
+
+    <noData>
+        <band height="130">
+            <rectangle radius="8">
+                <reportElement x="0" y="15" width="523" height="90" mode="Opaque" backcolor="#FFF4E5" uuid="692d9779-ce5e-4fc9-a63a-83fd280586bb"/>
+                <graphicElement><pen lineWidth="0.5" lineColor="#E6A23C"/></graphicElement>
+            </rectangle>
+            <staticText>
+                <reportElement x="20" y="38" width="483" height="20" forecolor="#8A5714" uuid="56d03460-7dde-4989-a2fb-920147a77d50"/>
+                <textElement textAlignment="Center"><font fontName="SansSerif" size="12" isBold="true"/></textElement>
+                <text><![CDATA[No fue posible obtener la propuesta técnica]]></text>
+            </staticText>
+            <staticText>
+                <reportElement x="20" y="64" width="483" height="18" forecolor="#8A5714" uuid="543155f2-4e2d-4d1c-b128-a494298f5e8f"/>
+                <textElement textAlignment="Center"><font fontName="SansSerif" size="9"/></textElement>
+                <text><![CDATA[Verifique el documento, la plantilla y, si aplica, el identificador de versión.]]></text>
+            </staticText>
+        </band>
+    </noData>
+</jasperReport>

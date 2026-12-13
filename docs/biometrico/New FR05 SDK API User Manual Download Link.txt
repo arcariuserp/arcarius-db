@@ -1,0 +1,13 @@
+1. FR05 5inch Face Attendance Machine Face APP Heystar use manual download link:
+https://www.dropbox.com/scl/fi/m4rgmjuv6vxt3py83kg0s/HeyStar-face-recognition-App-user-manual-V1.0.pdf?rlkey=xcl402fgpqae9rzqer8yknntu&st=asuh5wot&dl=0
+
+2. FR05 Face Machine Attendance Software HFIMS Download Link and User Manual
+https://www.dropbox.com/scl/fo/o4pobdnv681uvzr52c5u4/AKyQmSglQlPfUU7a4uSI3FM?rlkey=zh1lr7bjko83l6orxnb1bssup&st=q6f6137u&dl=0
+
+3. If you wanna develop your own app to upload to the device FR05, pls check the SDK download link
+https://www.dropbox.com/scl/fo/f0e2zkzeq6ve11tsyb9i9/ACxsfRen4SriZlz1NCPu4Ko?rlkey=363eyzudihhgjepyf1rov7q74&st=wg8uqq9l&dl=0 （ SDK of mainboard, QR, Fingerprint and card）
+https://www.dropbox.com/scl/fo/bwlyrn3zdmle4jtsxu7xn/AEZ-kSeFB2n9Aia4An7mNzY/Face%2B%2B%20SDK(%E6%97%B7%E4%B8%96%E7%AE%97%E6%B3%95SDK%20support%20Android%2011)/FaceX%EF%BC%88RA08%E3%80%81FR05%E3%80%81handheld%20%E3%80%81x05%EF%BC%89rlkey=kh60em05wtouxojahc8x966mz&subfolder_nav_tracking=1&e=1&st=o7fzx33o&dl=0
+(Face SDK )
+
+4. API download link if you want to integrate to your own software.
+https://www.dropbox.com/scl/fo/60fz649j0s79a2ekkxpvl/APcR4aMDKlI2tqGujDIR5Q8?rlkey=4m3xopw5b81nu5pubvruqelsc&st=t2jcqcgw&dl=0
